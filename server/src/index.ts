@@ -14,6 +14,7 @@ import { minerManager } from "./miner/manager.js";
 import { rewardDirectory } from "./miner/rewards.js";
 
 import { validateEnvironment } from "./config/env.js";
+import { SqliteSessionStore } from "./auth/sessionStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 4700);
@@ -32,6 +33,7 @@ async function main() {
   app.use(
     session({
       secret: process.env.SESSION_SECRET ?? "dropforge-dev-secret-change-me",
+      store: new SqliteSessionStore(),
       resave: false,
       saveUninitialized: false,
       cookie: {

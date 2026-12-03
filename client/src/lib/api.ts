@@ -68,8 +68,8 @@ export const ssoUrls = {
   },
 };
 
-/** Fired when the server says the admin menu has locked again. */
-export const ADMIN_LOCKED_EVENT = "dropforge:admin-locked";
+/** Fired when the session ended or the admin menu locked again. */
+export const AUTH_CHANGED_EVENT = "dropforge:auth-changed";
 
 const SSO_ERRORS: Record<string, string> = {
   no_account: "This sign-in is not linked to a Dropforge account yet. Ask your admin for an invite link.",
@@ -333,8 +333,9 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ...options,
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 403 && data.code === "admin_locked") {
-    window.dispatchEvent(new Event(ADMIN_LOCKED_EVENT));
+  const sessionEnded = res.status === 401 && path !== "/api/auth/login" && !path.startsWith("/api/auth/admin/");
+  if (sessionEnded || (res.status === 403 && data.code === "admin_locked")) {
+    window.dispatchEvent(new Event(AUTH_CHANGED_EVENT));
   }
   if (!res.ok) throw new Error(data.error ?? `Request failed: ${res.status}`);
   return data as T;

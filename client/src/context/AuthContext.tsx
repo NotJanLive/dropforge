@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { ADMIN_LOCKED_EVENT, api, type AuthStatus, type AuthUser } from "@/lib/api";
+import { AUTH_CHANGED_EVENT, api, type AuthStatus, type AuthUser } from "@/lib/api";
 
 interface AuthContextValue {
   loading: boolean;
@@ -22,8 +22,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     refresh().finally(() => setLoading(false));
     const onLocked = () => void refresh().catch(() => undefined);
-    window.addEventListener(ADMIN_LOCKED_EVENT, onLocked);
-    return () => window.removeEventListener(ADMIN_LOCKED_EVENT, onLocked);
+    window.addEventListener(AUTH_CHANGED_EVENT, onLocked);
+    return () => window.removeEventListener(AUTH_CHANGED_EVENT, onLocked);
   }, []);
 
   return (

@@ -47,7 +47,11 @@ export function unlockAdmin(req: Request) {
 /** Admin rights without the fresh sign-in. Only for the first-run setup. */
 export function requireAdminAccount(req: Request, res: Response, next: NextFunction) {
   const user = getSessionUser(req);
-  if (!user || !hasAdminRights(user)) {
+  if (!user) {
+    res.status(401).json({ error: "Your session has ended. Sign in again." });
+    return;
+  }
+  if (!hasAdminRights(user)) {
     res.status(403).json({ error: "Forbidden" });
     return;
   }
@@ -57,7 +61,11 @@ export function requireAdminAccount(req: Request, res: Response, next: NextFunct
 /** Admin rights and an unlocked admin menu. Each request keeps it unlocked a bit longer. */
 export function requireAdmin(req: Request, res: Response, next: NextFunction) {
   const user = getSessionUser(req);
-  if (!user || !hasAdminRights(user)) {
+  if (!user) {
+    res.status(401).json({ error: "Your session has ended. Sign in again." });
+    return;
+  }
+  if (!hasAdminRights(user)) {
     res.status(403).json({ error: "Forbidden" });
     return;
   }

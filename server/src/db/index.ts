@@ -96,6 +96,11 @@ export function initDb() {
       miner_logs TEXT NOT NULL DEFAULT '[]',
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS sessions (
+      sid TEXT PRIMARY KEY,
+      sess TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS device_auth_sessions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
@@ -197,6 +202,25 @@ export function getSiteConfig() {
 
 export function persistDb() {
   persist();
+}
+
+export function runQuery(sql: string, params: (string | number | null)[] = []): Record<string, unknown>[] {
+  if (!sqlite) throw new Error("Database not initialized");
+  const stmt = sqlite.prepare(sql);
+  try {
+    stmt.bind(params);
+    const rows: Record<string, unknown>[] = [];
+    while (stmt.step()) rows.push(stmt.getAsObject() as Record<string, unknown>);
+    return rows;
+  } finally {
+    stmt.free();
+  }
+}
+
+/** Write without saving the file right away; the 3 s timer and shutdown save it. */
+export function runDeferred(sql: string, params: (string | number | null)[] = []) {
+  if (!sqlite) throw new Error("Database not initialized");
+  sqlite.run(sql, params);
 }
 
 export function runRaw(sql: string, params: (string | number | null)[] = []) {
