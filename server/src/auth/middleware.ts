@@ -2,10 +2,12 @@ import { Request, Response, NextFunction } from "express";
 import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { users, type User } from "../db/schema.js";
+import type { OidcFlowState } from "./oidc.js";
 
 declare module "express-session" {
   interface SessionData {
     userId?: number;
+    oidcFlow?: OidcFlowState;
   }
 }
 

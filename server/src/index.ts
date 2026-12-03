@@ -8,6 +8,7 @@ import { createServer } from "http";
 import { initDatabase, initDb } from "./db/index.js";
 import authRoutes from "./routes/auth.js";
 import twitchRoutes from "./routes/twitch.js";
+import ssoRoutes from "./routes/sso.js";
 import { initUiWebSocket } from "./ws/hub.js";
 import { minerManager } from "./miner/manager.js";
 import { rewardDirectory } from "./miner/rewards.js";
@@ -42,6 +43,7 @@ async function main() {
   );
 
   app.use("/api/auth", authRoutes);
+  app.use("/api/auth", ssoRoutes);
   app.use("/api/twitch", twitchRoutes);
 
   const clientDist = path.resolve(__dirname, "../../client/dist");

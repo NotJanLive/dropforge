@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, KeyRound, Trash2, UserPlus, Users as UsersIcon } from "lucide-react";
+import { Check, Copy, KeyRound, Link2, Trash2, Unlink, UserPlus, Users as UsersIcon } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,8 +11,10 @@ import { DashboardPage, DashboardScrollArea } from "@/components/DashboardPage";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/EmptyState";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/context/AuthContext";
 
 type PasswordType = "temporary" | "permanent";
+type CreateType = PasswordType | "invite";
 
 function SegmentedChoice<T extends string>({
   value,
@@ -63,7 +65,7 @@ function SecretValue({ value }: { value: string }) {
 
   return (
     <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] py-1 pl-2.5 pr-1">
-      <code className="font-mono text-xs text-primary">{value}</code>
+      <code className="break-all font-mono text-xs text-primary">{value}</code>
       <button
         type="button"
         onClick={copy}
@@ -77,11 +79,17 @@ function SecretValue({ value }: { value: string }) {
 }
 
 export function UsersPage() {
+  const { status } = useAuth();
+  const ssoReady = Boolean(status?.auth?.sso);
+  const passwordLogin = status?.auth?.passwordLogin ?? true;
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [username, setUsername] = useState("");
-  const [passwordType, setPasswordType] = useState<PasswordType>("temporary");
+  const [passwordType, setPasswordType] = useState<CreateType>(passwordLogin ? "temporary" : "invite");
   const [permanentPassword, setPermanentPassword] = useState("");
-  const [createdInfo, setCreatedInfo] = useState<{ username: string; password: string } | null>(null);
+  const [createdInfo, setCreatedInfo] = useState<
+    { username: string; password?: string; inviteUrl?: string } | null
+  >(null);
+  const [invites, setInvites] = useState<Record<number, string>>({});
   const [revealed, setRevealed] = useState<Record<number, string>>({});
   const [resetUserId, setResetUserId] = useState<number | null>(null);
   const [resetType, setResetType] = useState<PasswordType>("temporary");
@@ -105,7 +113,7 @@ export function UsersPage() {
         passwordType,
         password: passwordType === "permanent" ? permanentPassword : undefined,
       });
-      setCreatedInfo({ username: result.username, password: result.password });
+      setCreatedInfo({ username: result.username, password: result.password, inviteUrl: result.inviteUrl });
       setUsername("");
       setPermanentPassword("");
       load();
@@ -154,6 +162,27 @@ export function UsersPage() {
     }
   };
 
+  const createInvite = async (id: number) => {
+    setError("");
+    try {
+      const result = await api.ssoInvite(id);
+      setInvites((prev) => ({ ...prev, [id]: result.url }));
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create invite link");
+    }
+  };
+
+  const unlinkSso = async (id: number) => {
+    setError("");
+    try {
+      await api.ssoUnlinkUser(id);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to unlink");
+    }
+  };
+
   const remove = async (id: number) => {
     await api.deleteUser(id);
     setConfirmDeleteId(null);
@@ -193,7 +222,9 @@ export function UsersPage() {
                   Add user
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Use a temporary password or set a permanent one.
+                  {ssoReady
+                    ? "Send an SSO invite link or give the user a password."
+                    : "Use a temporary password or set a permanent one."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -209,18 +240,28 @@ export function UsersPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Password type</Label>
+                  <Label>Sign-in</Label>
                   <SegmentedChoice
                     value={passwordType}
                     onChange={setPasswordType}
                     options={[
-                      { key: "temporary", label: "Temporary" },
-                      { key: "permanent", label: "Permanent" },
+                      ...(ssoReady ? [{ key: "invite" as const, label: "SSO invite" }] : []),
+                      ...(passwordLogin
+                        ? [
+                            { key: "temporary" as const, label: "Temporary" },
+                            { key: "permanent" as const, label: "Permanent" },
+                          ]
+                        : []),
                     ]}
                   />
                 </div>
 
-                {passwordType === "permanent" ? (
+                {passwordType === "invite" ? (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    You get a link that is valid for 7 days. The user opens it, signs in with SSO and the
+                    account is linked.
+                  </p>
+                ) : passwordType === "permanent" ? (
                   <div className="space-y-2">
                     <Label htmlFor="permanent-password">Password (min 8 characters)</Label>
                     <Input
@@ -240,9 +281,17 @@ export function UsersPage() {
 
                 {createdInfo && (
                   <Alert tone="success" title={`Account created: ${createdInfo.username}`}>
-                    <span className="mt-1 flex flex-wrap items-center gap-2">
-                      Password: <SecretValue value={createdInfo.password} />
-                    </span>
+                    {createdInfo.inviteUrl ? (
+                      <span className="mt-1 flex flex-wrap items-center gap-2">
+                        Invite link: <SecretValue value={createdInfo.inviteUrl} />
+                      </span>
+                    ) : (
+                      createdInfo.password && (
+                        <span className="mt-1 flex flex-wrap items-center gap-2">
+                          Password: <SecretValue value={createdInfo.password} />
+                        </span>
+                      )
+                    )}
                   </Alert>
                 )}
 
@@ -338,7 +387,26 @@ export function UsersPage() {
                         {u.passwordMode === "user" && (
                           <Badge variant="neutral">Password set by user</Badge>
                         )}
+                        {u.passwordMode === "sso" && <Badge variant="neutral">No password</Badge>}
+                        {ssoReady &&
+                          (u.ssoLinked ? (
+                            <Badge variant="success" title={u.ssoEmail ?? undefined}>
+                              SSO linked
+                            </Badge>
+                          ) : u.ssoInvitePending ? (
+                            <Badge variant="warning">Invite sent</Badge>
+                          ) : (
+                            <Badge variant="warning">SSO not linked</Badge>
+                          ))}
                       </div>
+                      {u.ssoLinked && u.ssoEmail && (
+                        <p className="truncate text-xs text-muted-foreground">{u.ssoEmail}</p>
+                      )}
+                      {invites[u.id] && (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-muted-foreground">
+                          Invite link: <SecretValue value={invites[u.id]} />
+                        </div>
+                      )}
                       {revealed[u.id] && (
                         <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-muted-foreground">
                           Password: <SecretValue value={revealed[u.id]} />
@@ -348,21 +416,35 @@ export function UsersPage() {
                   </div>
 
                   <div className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
+                    {ssoReady && !u.ssoLinked && (
+                      <Button variant="outline" size="sm" onClick={() => createInvite(u.id)}>
+                        <Link2 className="h-3.5 w-3.5" />
+                        {u.ssoInvitePending ? "New invite link" : "Invite link"}
+                      </Button>
+                    )}
+                    {u.ssoLinked && (
+                      <Button variant="outline" size="sm" onClick={() => unlinkSso(u.id)}>
+                        <Unlink className="h-3.5 w-3.5" />
+                        Unlink SSO
+                      </Button>
+                    )}
                     {u.canRevealPassword && (
                       <Button variant="outline" size="sm" onClick={() => reveal(u.id)}>
                         Show password
                       </Button>
                     )}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setResetUserId(u.id);
-                        setConfirmDeleteId(null);
-                      }}
-                    >
-                      Reset password
-                    </Button>
+                    {passwordLogin && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setResetUserId(u.id);
+                          setConfirmDeleteId(null);
+                        }}
+                      >
+                        {u.passwordMode === "sso" ? "Set password" : "Reset password"}
+                      </Button>
+                    )}
                     {confirmDeleteId === u.id ? (
                       <div className="flex gap-2">
                         <Button variant="destructive" size="sm" onClick={() => remove(u.id)}>

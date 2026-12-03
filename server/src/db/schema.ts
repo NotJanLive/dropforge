@@ -5,6 +5,14 @@ export const siteConfig = sqliteTable("site_config", {
   initialized: integer("initialized", { mode: "boolean" }).notNull().default(false),
   adminSetupComplete: integer("admin_setup_complete", { mode: "boolean" }).notNull().default(false),
   priorityMode: text("priority_mode").notNull().default("PRIORITY_ONLY"),
+  oidcEnabled: integer("oidc_enabled", { mode: "boolean" }).notNull().default(false),
+  oidcIssuer: text("oidc_issuer"),
+  oidcClientId: text("oidc_client_id"),
+  oidcClientSecretEnc: text("oidc_client_secret_enc"),
+  oidcButtonLabel: text("oidc_button_label"),
+  oidcPublicUrl: text("oidc_public_url"),
+  oidcAutoCreate: integer("oidc_auto_create", { mode: "boolean" }).notNull().default(false),
+  passwordLoginEnabled: integer("password_login_enabled", { mode: "boolean" }).notNull().default(true),
   createdAt: text("created_at").notNull(),
 });
 
@@ -17,7 +25,12 @@ export const users = sqliteTable("users", {
   setupComplete: integer("setup_complete", { mode: "boolean" }).notNull().default(false),
   setupStep: integer("setup_step").notNull().default(0),
   pendingPasswordEnc: text("pending_password_enc"),
-  passwordMode: text("password_mode", { enum: ["temporary", "permanent", "user"] }).notNull().default("temporary"),
+  passwordMode: text("password_mode", { enum: ["temporary", "permanent", "user", "sso"] }).notNull().default("temporary"),
+  oidcSubject: text("oidc_subject"),
+  oidcEmail: text("oidc_email"),
+  oidcLinkedAt: text("oidc_linked_at"),
+  inviteTokenHash: text("invite_token_hash"),
+  inviteExpiresAt: text("invite_expires_at"),
   createdAt: text("created_at").notNull(),
 });
 

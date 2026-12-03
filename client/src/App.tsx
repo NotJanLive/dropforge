@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { FullPageLoader } from "@/components/FullPageLoader";
@@ -32,9 +32,12 @@ function RewardsRoute() {
 
 function ProtectedDashboard({ children }: { children: React.ReactNode }) {
   const { loading, status, user } = useAuth();
+  const location = useLocation();
   if (loading) return <FullPageLoader label="Loading dashboard" />;
   if (!status?.initialized) return <Navigate to="/setup/admin" replace />;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) {
+    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
+  }
   if (user.role === "admin" && !user.setupComplete) return <Navigate to="/setup/admin" replace />;
   if (user.role === "user" && (user.mustChangePassword || !user.setupComplete)) {
     return <Navigate to="/setup/user" replace />;

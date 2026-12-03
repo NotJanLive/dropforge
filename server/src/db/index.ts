@@ -109,6 +109,8 @@ export function initDb() {
     );
   `);
 
+  migrateDb();
+
   const existing = db.select().from(schema.siteConfig).all();
   if (existing.length === 0) {
     db.insert(schema.siteConfig).values({
@@ -119,11 +121,33 @@ export function initDb() {
     }).run();
     persist();
   }
+}
 
-  migrateDb();
+function addColumn(sql: string) {
+  try {
+    sqlite!.run(sql);
+  } catch {
+    /* column already exists */
+  }
 }
 
 function migrateDb() {
+  addColumn(`ALTER TABLE site_config ADD COLUMN oidc_enabled INTEGER NOT NULL DEFAULT 0`);
+  addColumn(`ALTER TABLE site_config ADD COLUMN oidc_issuer TEXT`);
+  addColumn(`ALTER TABLE site_config ADD COLUMN oidc_client_id TEXT`);
+  addColumn(`ALTER TABLE site_config ADD COLUMN oidc_client_secret_enc TEXT`);
+  addColumn(`ALTER TABLE site_config ADD COLUMN oidc_button_label TEXT`);
+  addColumn(`ALTER TABLE site_config ADD COLUMN oidc_public_url TEXT`);
+  addColumn(`ALTER TABLE site_config ADD COLUMN oidc_auto_create INTEGER NOT NULL DEFAULT 0`);
+  addColumn(`ALTER TABLE site_config ADD COLUMN password_login_enabled INTEGER NOT NULL DEFAULT 1`);
+  addColumn(`ALTER TABLE users ADD COLUMN oidc_subject TEXT`);
+  addColumn(`ALTER TABLE users ADD COLUMN oidc_email TEXT`);
+  addColumn(`ALTER TABLE users ADD COLUMN oidc_linked_at TEXT`);
+  addColumn(`ALTER TABLE users ADD COLUMN invite_token_hash TEXT`);
+  addColumn(`ALTER TABLE users ADD COLUMN invite_expires_at TEXT`);
+  sqlite!.run(
+    `CREATE UNIQUE INDEX IF NOT EXISTS users_oidc_subject ON users (oidc_subject) WHERE oidc_subject IS NOT NULL`
+  );
   try {
     sqlite!.run(`ALTER TABLE users ADD COLUMN pending_password_enc TEXT`);
   } catch {

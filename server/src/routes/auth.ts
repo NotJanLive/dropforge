@@ -7,6 +7,8 @@ import { getSessionUser, requireAdmin, requireAuth, requireUser } from "../auth/
 import { randomBytes } from "crypto";
 import { minerManager } from "../miner/manager.js";
 import { encrypt, decrypt } from "../utils/crypto.js";
+import { passwordLoginAllowed, ssoReady } from "../auth/oidc.js";
+import { createInvite, NO_PASSWORD_HASH, publicAuthOptions } from "./sso.js";
 import {
   normalizeUser,
   normalizeUsername,
@@ -42,6 +44,11 @@ function mapUserForAdmin(u: User) {
     createdAt: user.createdAt,
     canRevealPassword: Boolean(user.pendingPasswordEnc),
     passwordMode: user.passwordMode,
+    ssoLinked: Boolean(user.oidcSubject),
+    ssoEmail: user.oidcEmail,
+    ssoInvitePending: Boolean(
+      user.inviteTokenHash && user.inviteExpiresAt && new Date(user.inviteExpiresAt).getTime() > Date.now()
+    ),
   };
 }
 
@@ -54,6 +61,9 @@ function publicUser(user: User) {
     mustChangePassword: normalized.mustChangePassword,
     setupComplete: normalized.setupComplete,
     setupStep: normalized.setupStep,
+    passwordMode: normalized.passwordMode,
+    ssoLinked: Boolean(normalized.oidcSubject),
+    ssoEmail: normalized.oidcEmail,
   };
 }
 
@@ -71,6 +81,7 @@ router.get("/status", (req, res) => {
     initialized: config?.initialized ?? false,
     adminSetupComplete: config?.adminSetupComplete ?? false,
     user: user ? publicUser(user) : null,
+    auth: publicAuthOptions(),
   });
 });
 
@@ -113,6 +124,10 @@ router.post("/login", async (req, res) => {
     res.status(400).json({ error: "Credentials required" });
     return;
   }
+  if (!passwordLoginAllowed()) {
+    res.status(403).json({ error: "Password login is turned off. Use single sign-on." });
+    return;
+  }
   const user = findUserByUsername(username);
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
     res.status(401).json({ error: "Invalid credentials" });
@@ -148,7 +163,7 @@ router.post("/password", requireAuth, async (req, res) => {
     res.status(400).json({ error: "New password must be at least 8 characters" });
     return;
   }
-  if (!user.mustChangePassword) {
+  if (!user.mustChangePassword && user.passwordMode !== "sso") {
     if (!currentPassword || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
       res.status(401).json({ error: "Current password incorrect" });
       return;
@@ -302,7 +317,7 @@ router.post("/admin/miners/:userId/stop", requireAdmin, async (req, res) => {
 router.post("/users", requireAdmin, async (req, res) => {
   const { username, passwordType, password } = req.body as {
     username?: string;
-    passwordType?: "temporary" | "permanent";
+    passwordType?: "temporary" | "permanent" | "invite";
     password?: string;
   };
   if (!username) {
@@ -316,6 +331,29 @@ router.post("/users", requireAdmin, async (req, res) => {
   }
   if (findUserByUsername(normalizedUsername)) {
     res.status(400).json({ error: "Username already exists" });
+    return;
+  }
+
+  if (passwordType === "invite") {
+    if (!ssoReady()) {
+      res.status(400).json({ error: "Set up single sign-on first." });
+      return;
+    }
+    runRaw(
+      `INSERT INTO users (username, password_hash, role, must_change_password, setup_complete, setup_step, password_mode, created_at)
+       VALUES (?, ?, 'user', 0, 0, 0, 'sso', ?)`,
+      [normalizedUsername, NO_PASSWORD_HASH, new Date().toISOString()]
+    );
+    const created = findUserByUsername(normalizedUsername)!;
+    const invite = createInvite(created.id);
+    res.json({
+      ok: true,
+      username: normalizedUsername,
+      passwordType: "invite",
+      inviteUrl: invite.url,
+      inviteExpiresAt: invite.expiresAt,
+      canRevealPassword: false,
+    });
     return;
   }
 

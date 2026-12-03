@@ -24,6 +24,20 @@ Dropforge is a self-hosted web dashboard for **Twitch Drops**. It runs a backgro
 
 **User:** Log in with the password from the admin, complete setup (password → Twitch link → optional priority games), then use the dashboard.
 
+## Single sign-on
+
+Dropforge can sign users in through any OpenID Connect provider, for example Pocket ID. The admin sets it up under **Settings → Single sign-on**:
+
+1. Create an OIDC client at the provider. Use the callback URL shown in the settings (`https://your-host/api/auth/oidc/callback`).
+2. Enter the issuer URL, client ID, client secret and the public URL of Dropforge, then turn on **SSO login**.
+3. Link your own admin account with **Link account** on the same page.
+
+Existing users link their account the same way while password login is still on. For users who have not done that, open **Users** and send them an **Invite link** (valid for 7 days). Opening it signs them in with SSO and links the account. New users can get an invite link instead of a password.
+
+Once everyone is linked, turn off **Password login**. The login page then only shows the SSO button. If you get locked out, start the container with `FORCE_PASSWORD_LOGIN=1` to bring the password login back.
+
+Sign-in always happens in the same window with a normal redirect, never in a popup.
+
 ## Stack
 
 - **Client:** React, Vite, TypeScript, Tailwind

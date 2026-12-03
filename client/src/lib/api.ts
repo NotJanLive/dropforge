@@ -16,14 +16,63 @@ export interface AuthUser {
   setupComplete: boolean;
   setupStep: number;
   canRevealPassword?: boolean;
-  passwordMode?: "temporary" | "permanent" | "user";
+  passwordMode?: "temporary" | "permanent" | "user" | "sso";
   createdAt?: string;
+  ssoLinked?: boolean;
+  ssoEmail?: string | null;
+  ssoInvitePending?: boolean;
+}
+
+export interface AuthOptions {
+  passwordLogin: boolean;
+  sso: { label: string } | null;
 }
 
 export interface AuthStatus {
   initialized: boolean;
   adminSetupComplete: boolean;
   user: AuthUser | null;
+  auth?: AuthOptions;
+}
+
+export interface SsoSettings {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  hasClientSecret: boolean;
+  buttonLabel: string;
+  publicUrl: string;
+  autoCreate: boolean;
+  passwordLogin: boolean;
+  passwordLoginForced: boolean;
+  ready: boolean;
+  callbackUrl: string;
+  linkedUsers?: number;
+  totalUsers?: number;
+}
+
+/** Full-page redirects into the SSO flow. Never a popup. */
+export const ssoUrls = {
+  login: (returnTo?: string) =>
+    `/api/auth/oidc/start${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`,
+  link: () => "/api/auth/oidc/link",
+};
+
+const SSO_ERRORS: Record<string, string> = {
+  no_account: "This sign-in is not linked to a Dropforge account yet. Ask your admin for an invite link.",
+  already_linked: "This sign-in is already linked to another Dropforge account.",
+  invite_invalid: "This invite link is invalid or has expired. Ask your admin for a new one.",
+  denied: "Sign-in was cancelled.",
+  disabled: "Single sign-on is not set up.",
+  unavailable: "The sign-in provider could not be reached. Try again in a moment.",
+  state: "The sign-in took too long or was started in another tab. Try again.",
+  session: "Your session has ended. Sign in again.",
+  failed: "Sign-in failed. Try again.",
+};
+
+export function ssoErrorMessage(code: string | null): string {
+  if (!code) return "";
+  return SSO_ERRORS[code] ?? SSO_ERRORS.failed;
 }
 
 export interface MinerLogEntry {
@@ -321,12 +370,14 @@ export const api = {
       `/api/auth/admin/miners/${userId}/stop`,
       { method: "POST" }
     ),
-  createUser: (body: { username: string; passwordType: "temporary" | "permanent"; password?: string }) =>
+  createUser: (body: { username: string; passwordType: "temporary" | "permanent" | "invite"; password?: string }) =>
     request<{
       ok: boolean;
       username: string;
-      passwordType: "temporary" | "permanent";
-      password: string;
+      passwordType: "temporary" | "permanent" | "invite";
+      password?: string;
+      inviteUrl?: string;
+      inviteExpiresAt?: string;
       canRevealPassword: boolean;
     }>("/api/auth/users", {
       method: "POST",
@@ -346,6 +397,21 @@ export const api = {
     }),
   deleteUser: (id: number) =>
     request<{ ok: boolean }>(`/api/auth/users/${id}`, { method: "DELETE" }),
+  ssoSettings: () => request<SsoSettings>("/api/auth/settings/sso"),
+  updateSsoSettings: (body: Partial<Omit<SsoSettings, "hasClientSecret" | "ready" | "callbackUrl">> & {
+    clientSecret?: string;
+  }) =>
+    request<{ ok: boolean; settings: SsoSettings }>("/api/auth/settings/sso", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  ssoUnlinkSelf: () => request<{ ok: boolean }>("/api/auth/oidc/unlink", { method: "POST" }),
+  ssoUnlinkUser: (id: number) =>
+    request<{ ok: boolean }>(`/api/auth/users/${id}/sso/unlink`, { method: "POST" }),
+  ssoInvite: (id: number) =>
+    request<{ ok: boolean; url: string; expiresAt: string }>(`/api/auth/users/${id}/sso/invite`, {
+      method: "POST",
+    }),
   globalSettings: () => request<{ priorityMode: string }>("/api/auth/settings/global"),
   updateGlobalSettings: (priorityMode: string) =>
     request<{ ok: boolean }>("/api/auth/settings/global", {
