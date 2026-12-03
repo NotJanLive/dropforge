@@ -11,6 +11,7 @@ import { api, ssoErrorMessage, ssoUrls, type AuthUser } from "@/lib/api";
 import { DashboardPage, DashboardScrollArea } from "@/components/DashboardPage";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/EmptyState";
+import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 
@@ -95,6 +96,7 @@ export function UsersPage() {
   const [adminChange, setAdminChange] = useState<{ id: number; isAdmin: boolean } | null>(null);
   const [confirmPassword, setConfirmPassword] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [confirmError, setConfirmError] = useState("");
   const ssoLabel = status?.auth?.sso?.label ?? null;
   const canConfirmWithSso = Boolean(ssoLabel && me?.ssoLinked);
   const canConfirmWithPassword = passwordLogin && me?.passwordMode !== "sso";
@@ -216,7 +218,7 @@ export function UsersPage() {
 
   const confirmWithPassword = async () => {
     if (!adminChange) return;
-    setError("");
+    setConfirmError("");
     setConfirming(true);
     try {
       await api.setUserAdmin(adminChange.id, adminChange.isAdmin, confirmPassword);
@@ -224,7 +226,7 @@ export function UsersPage() {
       setConfirmPassword("");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to change admin rights");
+      setConfirmError(err instanceof Error ? err.message : "Failed to change admin rights");
     } finally {
       setConfirming(false);
     }
@@ -355,68 +357,6 @@ export function UsersPage() {
               </CardContent>
             </Card>
 
-            {adminChange && adminTarget && (
-              <Card className="border-primary/25">
-                <CardHeader className="pb-4">
-                  <CardTitle className="flex items-center gap-2 text-sm">
-                    {adminChange.isAdmin ? (
-                      <ShieldCheck className="h-4 w-4 text-primary" />
-                    ) : (
-                      <ShieldOff className="h-4 w-4 text-primary" />
-                    )}
-                    {adminChange.isAdmin ? "Make admin" : "Remove admin"}
-                    <span className="font-normal text-muted-foreground">· {adminTarget.username}</span>
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    {canConfirmWithSso && canConfirmWithPassword
-                      ? "Confirm with your passkey or your password."
-                      : canConfirmWithSso
-                        ? "Confirm with your passkey."
-                        : "Confirm with your password."}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {canConfirmWithSso && (
-                    <Button
-                      className="w-full"
-                      variant={canConfirmWithPassword ? "outline" : "default"}
-                      loading={confirming && !confirmPassword}
-                      onClick={confirmWithSso}
-                    >
-                      <KeyRound className="h-4 w-4" />
-                      {ssoLabel}
-                    </Button>
-                  )}
-                  {canConfirmWithPassword && (
-                    <form
-                      className="space-y-3"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void confirmWithPassword();
-                      }}
-                    >
-                      <div className="space-y-2">
-                        <Label htmlFor="admin-confirm-password">Your password</Label>
-                        <Input
-                          id="admin-confirm-password"
-                          type="password"
-                          autoComplete="current-password"
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                        />
-                      </div>
-                      <Button type="submit" className="w-full" loading={confirming && Boolean(confirmPassword)}>
-                        Confirm
-                      </Button>
-                    </form>
-                  )}
-                  <Button variant="ghost" className="w-full" onClick={() => setAdminChange(null)}>
-                    Cancel
-                  </Button>
-                </CardContent>
-              </Card>
-            )}
-
             {resetUserId !== null && (
               <Card className="border-primary/25">
                 <CardHeader className="pb-4">
@@ -545,6 +485,7 @@ export function UsersPage() {
                         onClick={() => {
                           setAdminChange({ id: u.id, isAdmin: !u.isAdmin });
                           setConfirmPassword("");
+                          setConfirmError("");
                           setResetUserId(null);
                         }}
                       >
@@ -609,6 +550,77 @@ export function UsersPage() {
           </div>
         </div>
       </DashboardScrollArea>
+      <Dialog
+        open={Boolean(adminChange && adminTarget)}
+        onClose={() => {
+          if (!confirming) setAdminChange(null);
+        }}
+        icon={adminChange?.isAdmin ? <ShieldCheck className="h-4 w-4" /> : <ShieldOff className="h-4 w-4" />}
+        title={
+          <>
+            {adminChange?.isAdmin ? "Make admin" : "Remove admin"}
+            <span className="font-normal text-muted-foreground"> · {adminTarget?.username}</span>
+          </>
+        }
+        description={
+          canConfirmWithSso && canConfirmWithPassword
+            ? "Confirm with your passkey or your password."
+            : canConfirmWithSso
+              ? "Confirm with your passkey."
+              : "Confirm with your password."
+        }
+      >
+        <div className="space-y-4">
+          {canConfirmWithSso && (
+            <Button
+              className="w-full"
+              size="lg"
+              variant={canConfirmWithPassword ? "outline" : "default"}
+              loading={confirming && !confirmPassword}
+              onClick={confirmWithSso}
+            >
+              {!(confirming && !confirmPassword) && <KeyRound className="h-4 w-4" />}
+              {ssoLabel}
+            </Button>
+          )}
+          {canConfirmWithSso && canConfirmWithPassword && (
+            <div className="flex items-center gap-3 text-[11px] uppercase tracking-wider text-muted-foreground/60">
+              <span className="h-px flex-1 bg-white/[0.07]" />
+              or
+              <span className="h-px flex-1 bg-white/[0.07]" />
+            </div>
+          )}
+          {canConfirmWithPassword && (
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void confirmWithPassword();
+              }}
+            >
+              <div className="space-y-2">
+                <Label htmlFor="admin-confirm-password">Your password</Label>
+                <Input
+                  id="admin-confirm-password"
+                  type="password"
+                  autoComplete="current-password"
+                  autoFocus={!canConfirmWithSso}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                />
+              </div>
+              <Button type="submit" className="w-full" loading={confirming && Boolean(confirmPassword)}>
+                Confirm
+              </Button>
+            </form>
+          )}
+          {confirmError && (
+            <Alert tone="danger" role="alert" className="py-3">
+              {confirmError}
+            </Alert>
+          )}
+        </div>
+      </Dialog>
     </DashboardPage>
   );
 }
