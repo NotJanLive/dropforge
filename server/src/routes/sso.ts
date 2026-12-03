@@ -284,6 +284,7 @@ router.get("/oidc/callback", async (req, res) => {
       return;
     }
     req.session.userId = user!.id;
+    req.session.loginAt = Date.now();
     if (user!.role === "user" && user!.setupComplete) {
       void minerManager.ensureRunning(user!.id).catch(() => undefined);
     }

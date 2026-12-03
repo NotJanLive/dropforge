@@ -8,7 +8,7 @@ export function useMinerWebSocket(userId: number | null) {
   useEffect(() => {
     if (!userId) return;
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws?userId=${userId}`);
+    const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
     wsRef.current = ws;
 
     ws.onopen = () => {

@@ -180,6 +180,13 @@ export class MinerWorker {
   private rewardQueueReapply = false;
   /** Last minutes seen per reward credited alongside the watched channel. */
   private alongsideMinutes = new Map<string, number>();
+  /**
+   * Rewards that looked like they ride along on a channel, but whose minutes
+   * did not move while watching it. Key: rewardId|channelId, value: since when
+   * the minutes stood still (ms) and at what value.
+   */
+  private alongsideStall = new Map<string, { since: number; minutes: number }>();
+  private alongsideRejected = new Set<string>();
   private lastAlongsideCheck = 0;
   private lastRewardHistorySync = 0;
   /** Directory scan the queue snapshots were last refreshed from. */
@@ -2479,6 +2486,8 @@ export class MinerWorker {
       if (p?.status === "CLAIMABLE") return true;
       if (this.rewardLocked(e, p)) return false;
       if (p && this.roundWaitUntil(e, p, now) > 0) return false;
+      // Watched here, but Twitch did not count it: not a rider on this channel.
+      if (this.alongsideRejected.has(`${e.id}|${ctx.channelId}`)) return false;
       if (e.kind === "channel") return e.channelId === ctx.channelId;
       return e.categoryIds.length === 0 || (Boolean(ctx.gameId) && e.categoryIds.includes(ctx.gameId));
     });
@@ -2515,10 +2524,36 @@ export class MinerWorker {
         credited.push(`${e.rewardName} (${p.currentMinutes}/${e.requiredMinutes})`);
       }
       this.alongsideMinutes.set(e.id, p.currentMinutes);
+      this.checkAlongsideStall(e, p.currentMinutes);
     }
     if (credited.length > 0) {
       this.addLog("success", `Also credited: ${credited.join(", ")}`);
     }
+  }
+
+  /**
+   * A rider whose minutes stand still for 15 minutes of watching is not
+   * credited on this channel after all (e.g. a reward campaign without listed
+   * categories that is really bound to one channel). Stop showing it as
+   * "also earning" here; it stays queued and is mined on a matching channel.
+   */
+  private checkAlongsideStall(e: RewardQueueEntry, minutes: number) {
+    const ctx = this.watchContext();
+    if (!ctx?.channelId) return;
+    const key = `${e.id}|${ctx.channelId}`;
+    const now = Date.now();
+    const seen = this.alongsideStall.get(key);
+    if (!seen || minutes !== seen.minutes) {
+      this.alongsideStall.set(key, { since: now, minutes });
+      return;
+    }
+    if (now - seen.since < 15 * 60_000) return;
+    this.alongsideStall.delete(key);
+    this.alongsideRejected.add(key);
+    this.addLog(
+      "info",
+      `"${e.rewardName}" does not count on ${ctx.login} (stuck at ${minutes}/${e.requiredMinutes} min), it stays queued for a matching channel`
+    );
   }
 
   /**

@@ -18,6 +18,7 @@ import { randomBytes } from "crypto";
 import { minerManager } from "../miner/manager.js";
 import { encrypt, decrypt } from "../utils/crypto.js";
 import { passwordLoginAllowed, ssoReady } from "../auth/oidc.js";
+import { limitAttempts, rateLimited } from "../auth/security.js";
 import { createInvite, NO_PASSWORD_HASH, publicAuthOptions, saveSsoSettings, type SsoSettingsInput } from "./sso.js";
 import {
   hasAdminRights,
@@ -110,7 +111,7 @@ router.get("/status", (req, res) => {
  * First run: create the first account. It is a normal miner account with
  * admin rights. Sign-in can be a password, single sign-on, or both.
  */
-router.post("/setup/admin", async (req, res) => {
+router.post("/setup/admin", limitAttempts("setup", 20), async (req, res) => {
   const config = getSiteConfig();
   if (config?.initialized) {
     res.status(400).json({ error: "Already initialized" });
@@ -156,11 +157,12 @@ router.post("/setup/admin", async (req, res) => {
     priorityMode: priorityMode ?? "PRIORITY_ONLY",
   });
   req.session.userId = admin.id;
+  req.session.loginAt = Date.now();
   persistDb();
   res.json({ ok: true, userId: admin.id, linkSso: Boolean(sso) });
 });
 
-router.post("/login", async (req, res) => {
+router.post("/login", limitAttempts("login", 20), async (req, res) => {
   const { username, password } = req.body as { username?: string; password?: string };
   if (!username || !password) {
     res.status(400).json({ error: "Credentials required" });
@@ -170,12 +172,14 @@ router.post("/login", async (req, res) => {
     res.status(403).json({ error: "Password login is turned off. Use single sign-on." });
     return;
   }
+  if (rateLimited(res, `login-user:${normalizeUsername(username).toLowerCase()}`, 10)) return;
   const user = findUserByUsername(username);
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
     res.status(401).json({ error: "Invalid credentials" });
     return;
   }
   req.session.userId = user.id;
+  req.session.loginAt = Date.now();
   req.session.adminUntil = undefined;
   if (user.role === "user" && user.setupComplete) {
     void minerManager.ensureRunning(user.id).catch(() => undefined);
@@ -192,7 +196,7 @@ router.post("/logout", (req, res) => {
   });
 });
 
-router.post("/password", requireAuth, async (req, res) => {
+router.post("/password", requireAuth, limitAttempts("password", 10), async (req, res) => {
   const user = getSessionUser(req);
   if (!user) {
     res.status(401).json({ error: "Unauthorized" });
@@ -261,7 +265,7 @@ router.get("/users", requireAdmin, (_req, res) => {
 });
 
 /** Unlock the admin menu with the password (when password login is allowed). */
-router.post("/admin/unlock", requireAuth, async (req, res) => {
+router.post("/admin/unlock", requireAuth, limitAttempts("unlock", 10), async (req, res) => {
   const user = getSessionUser(req);
   if (!user || !hasAdminRights(user)) {
     res.status(403).json({ error: "Forbidden" });
@@ -289,7 +293,7 @@ router.post("/admin/lock", requireAuth, (req, res) => {
  * Grant or remove admin rights. Needs its own confirmation: the password in
  * the request, or a fresh SSO sign-in (passkey) made just for this change.
  */
-router.post("/users/:id/admin", requireAdmin, async (req, res) => {
+router.post("/users/:id/admin", requireAdmin, limitAttempts("confirm", 10), async (req, res) => {
   const me = getSessionUser(req)!;
   const target = findUserById(Number(req.params.id));
   const { isAdmin, password } = req.body as { isAdmin?: boolean; password?: string };

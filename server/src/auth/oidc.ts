@@ -129,6 +129,8 @@ const b64url = (buf: Buffer) => buf.toString("base64url");
 /** Only same-origin paths, so the redirect cannot leave Dropforge. */
 export function safeReturnTo(value: unknown): string {
   if (typeof value !== "string") return "/dashboard";
+  // Browsers drop tabs and newlines in URLs, so "/\t/evil.com" would turn into "//evil.com".
+  if (/[\u0000-\u001f\u007f\\]/.test(value)) return "/dashboard";
   if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return "/dashboard";
   if (value.startsWith("/api/") || value === "/login") return "/dashboard";
   return value;

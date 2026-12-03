@@ -1,7 +1,6 @@
 import express from "express";
 import session from "express-session";
 import cookieParser from "cookie-parser";
-import cors from "cors";
 import path from "path";
 import { fileURLToPath } from "url";
 import { createServer } from "http";
@@ -15,6 +14,8 @@ import { rewardDirectory } from "./miner/rewards.js";
 
 import { validateEnvironment } from "./config/env.js";
 import { SqliteSessionStore } from "./auth/sessionStore.js";
+import { randomBytes } from "crypto";
+import { SESSION_MAX_AGE_MS, sameOriginWrites, securityHeaders, sessionLifetime } from "./auth/security.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 4700);
@@ -29,24 +30,30 @@ async function main() {
   // Behind Pangolin/Traefik: trust the first proxy for X-Forwarded-Proto.
   app.set("trust proxy", 1);
 
-  app.use(cors({ origin: true, credentials: true }));
-  app.use(express.json());
+  app.disable("x-powered-by");
+  app.use(securityHeaders);
+  // No CORS: the dashboard is served from the same origin as the API.
+  app.use(express.json({ limit: "200kb" }));
   app.use(cookieParser());
-  app.use(
-    session({
-      secret: process.env.SESSION_SECRET ?? "dropforge-dev-secret-change-me",
-      store: new SqliteSessionStore(),
-      resave: false,
-      saveUninitialized: false,
-      cookie: {
-        httpOnly: true,
-        sameSite: "lax",
-        // Secure over HTTPS (the public domain), still usable on plain local HTTP.
-        secure: "auto",
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-      },
-    })
-  );
+  const sessionSecret = process.env.SESSION_SECRET?.trim();
+  const sessionParser = session({
+    // Without a configured secret, use a random one: logins then end on restart, but nobody can forge them.
+    secret:
+      sessionSecret && !sessionSecret.startsWith("change-me") ? sessionSecret : randomBytes(32).toString("hex"),
+    store: new SqliteSessionStore(),
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      httpOnly: true,
+      sameSite: "lax",
+      // Secure over HTTPS (the public domain), still usable on plain local HTTP.
+      secure: "auto",
+      maxAge: SESSION_MAX_AGE_MS,
+    },
+  });
+  app.use(sessionParser);
+  app.use(sessionLifetime);
+  app.use("/api", sameOriginWrites);
 
   app.use("/api/auth", authRoutes);
   app.use("/api/auth", ssoRoutes);
@@ -65,7 +72,7 @@ async function main() {
     });
   });
 
-  const hub = initUiWebSocket(server, (userId) => minerManager.getStatus(userId));
+  const hub = initUiWebSocket(server, (userId) => minerManager.getStatus(userId), sessionParser);
   minerManager.setBroadcast((userId, status) => {
     hub.broadcastMinerStatus(userId, status);
   });
