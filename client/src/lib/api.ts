@@ -21,6 +21,8 @@ export interface AuthUser {
   ssoLinked?: boolean;
   ssoEmail?: string | null;
   ssoInvitePending?: boolean;
+  isAdmin?: boolean;
+  adminUnlocked?: boolean;
 }
 
 export interface AuthOptions {
@@ -55,8 +57,19 @@ export interface SsoSettings {
 export const ssoUrls = {
   login: (returnTo?: string) =>
     `/api/auth/oidc/start${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`,
-  link: () => "/api/auth/oidc/link",
+  link: (returnTo?: string) =>
+    `/api/auth/oidc/link${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`,
+  admin: (returnTo?: string, purpose: "unlock" | "confirm" = "unlock") => {
+    const params = new URLSearchParams();
+    if (returnTo) params.set("returnTo", returnTo);
+    if (purpose === "confirm") params.set("purpose", "confirm");
+    const query = params.toString();
+    return `/api/auth/oidc/admin${query ? `?${query}` : ""}`;
+  },
 };
+
+/** Fired when the server says the admin menu has locked again. */
+export const ADMIN_LOCKED_EVENT = "dropforge:admin-locked";
 
 const SSO_ERRORS: Record<string, string> = {
   no_account: "This sign-in is not linked to a Dropforge account yet. Ask your admin for an invite link.",
@@ -68,6 +81,8 @@ const SSO_ERRORS: Record<string, string> = {
   state: "The sign-in took too long or was started in another tab. Try again.",
   session: "Your session has ended. Sign in again.",
   failed: "Sign-in failed. Try again.",
+  admin_denied: "This sign-in cannot open the admin menu.",
+  reauth_missing: "The provider did not ask you to sign in again. Try again.",
 };
 
 export function ssoErrorMessage(code: string | null): string {
@@ -318,14 +333,25 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ...options,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 403 && data.code === "admin_locked") {
+    window.dispatchEvent(new Event(ADMIN_LOCKED_EVENT));
+  }
   if (!res.ok) throw new Error(data.error ?? `Request failed: ${res.status}`);
   return data as T;
 }
 
 export const api = {
   status: () => request<AuthStatus>("/api/auth/status"),
-  setupAdmin: (body: { username: string; password: string; priorityMode?: string }) =>
-    request<{ ok: boolean }>("/api/auth/setup/admin", { method: "POST", body: JSON.stringify(body) }),
+  setupAdmin: (body: {
+    username: string;
+    password?: string;
+    priorityMode?: string;
+    sso?: { issuer: string; clientId: string; clientSecret?: string; buttonLabel?: string; publicUrl: string } | null;
+  }) =>
+    request<{ ok: boolean; linkSso?: boolean }>("/api/auth/setup/admin", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   login: (username: string, password: string) =>
     request<{ ok: boolean; user: AuthUser }>("/api/auth/login", {
       method: "POST",
@@ -397,6 +423,14 @@ export const api = {
     }),
   deleteUser: (id: number) =>
     request<{ ok: boolean }>(`/api/auth/users/${id}`, { method: "DELETE" }),
+  adminUnlock: (password: string) =>
+    request<{ ok: boolean }>("/api/auth/admin/unlock", { method: "POST", body: JSON.stringify({ password }) }),
+  adminLock: () => request<{ ok: boolean }>("/api/auth/admin/lock", { method: "POST" }),
+  setUserAdmin: (id: number, isAdmin: boolean, password?: string) =>
+    request<{ ok: boolean }>(`/api/auth/users/${id}/admin`, {
+      method: "POST",
+      body: JSON.stringify({ isAdmin, ...(password ? { password } : {}) }),
+    }),
   ssoSettings: () => request<SsoSettings>("/api/auth/settings/sso"),
   updateSsoSettings: (body: Partial<Omit<SsoSettings, "hasClientSecret" | "ready" | "callbackUrl">> & {
     clientSecret?: string;

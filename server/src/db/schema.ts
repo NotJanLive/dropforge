@@ -26,6 +26,7 @@ export const users = sqliteTable("users", {
   setupStep: integer("setup_step").notNull().default(0),
   pendingPasswordEnc: text("pending_password_enc"),
   passwordMode: text("password_mode", { enum: ["temporary", "permanent", "user", "sso"] }).notNull().default("temporary"),
+  isAdmin: integer("is_admin", { mode: "boolean" }).notNull().default(false),
   oidcSubject: text("oidc_subject"),
   oidcEmail: text("oidc_email"),
   oidcLinkedAt: text("oidc_linked_at"),

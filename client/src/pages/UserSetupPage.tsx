@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { TwitchBrowserLink } from "@/components/TwitchBrowserLink";
-import { api } from "@/lib/api";
+import { api, ssoErrorMessage } from "@/lib/api";
 import { buildGameOptions, gamesAvailableForAdd } from "@/lib/campaignGames";
 import { resolveGameImageUrl } from "@/lib/gameImage";
 import { TwitchImage } from "@/components/TwitchImage";
@@ -34,7 +34,10 @@ export function UserSetupPage() {
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
   const [priorityGames, setPriorityGames] = useState<string[]>([]);
   const [pickGame, setPickGame] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => {
+    const message = ssoErrorMessage(new URLSearchParams(window.location.search).get("sso_error"));
+    return message ? `${message} You can link single sign-on later in Settings.` : "";
+  });
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 

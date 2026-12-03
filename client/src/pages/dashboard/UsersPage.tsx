@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, KeyRound, Link2, Trash2, Unlink, UserPlus, Users as UsersIcon } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { Check, Copy, KeyRound, Link2, ShieldCheck, ShieldOff, Trash2, Unlink, UserPlus, Users as UsersIcon } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { api, type AuthUser } from "@/lib/api";
+import { api, ssoErrorMessage, ssoUrls, type AuthUser } from "@/lib/api";
 import { DashboardPage, DashboardScrollArea } from "@/components/DashboardPage";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/EmptyState";
@@ -79,7 +80,7 @@ function SecretValue({ value }: { value: string }) {
 }
 
 export function UsersPage() {
-  const { status } = useAuth();
+  const { status, user: me } = useAuth();
   const ssoReady = Boolean(status?.auth?.sso);
   const passwordLogin = status?.auth?.passwordLogin ?? true;
   const [users, setUsers] = useState<AuthUser[]>([]);
@@ -90,6 +91,13 @@ export function UsersPage() {
     { username: string; password?: string; inviteUrl?: string } | null
   >(null);
   const [invites, setInvites] = useState<Record<number, string>>({});
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [adminChange, setAdminChange] = useState<{ id: number; isAdmin: boolean } | null>(null);
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const ssoLabel = status?.auth?.sso?.label ?? null;
+  const canConfirmWithSso = Boolean(ssoLabel && me?.ssoLinked);
+  const canConfirmWithPassword = passwordLogin && me?.passwordMode !== "sso";
   const [revealed, setRevealed] = useState<Record<number, string>>({});
   const [resetUserId, setResetUserId] = useState<number | null>(null);
   const [resetType, setResetType] = useState<PasswordType>("temporary");
@@ -101,6 +109,21 @@ export function UsersPage() {
   const load = () => api.listUsers().then((r) => setUsers(r.users)).catch(() => undefined);
   useEffect(() => {
     load();
+    // Back from the SSO confirmation: apply the admin change that was confirmed.
+    const grant = Number(searchParams.get("grant"));
+    const ssoError = searchParams.get("sso_error");
+    const makeAdmin = searchParams.get("admin") === "1";
+    if (!grant && !ssoError) return;
+    setSearchParams({}, { replace: true });
+    if (ssoError) {
+      setError(ssoErrorMessage(ssoError));
+      return;
+    }
+    api
+      .setUserAdmin(grant, makeAdmin)
+      .then(() => load())
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to change admin rights"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const create = async () => {
@@ -183,14 +206,44 @@ export function UsersPage() {
     }
   };
 
-  const remove = async (id: number) => {
-    await api.deleteUser(id);
-    setConfirmDeleteId(null);
-    load();
+  const confirmWithSso = () => {
+    if (!adminChange) return;
+    setConfirming(true);
+    const returnTo = `/admin/users?grant=${adminChange.id}&admin=${adminChange.isAdmin ? 1 : 0}`;
+    // Same window: the provider asks for the passkey, then sends you back here.
+    window.location.assign(ssoUrls.admin(returnTo, "confirm"));
   };
 
-  const minerUsers = users.filter((u) => u.role === "user");
+  const confirmWithPassword = async () => {
+    if (!adminChange) return;
+    setError("");
+    setConfirming(true);
+    try {
+      await api.setUserAdmin(adminChange.id, adminChange.isAdmin, confirmPassword);
+      setAdminChange(null);
+      setConfirmPassword("");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to change admin rights");
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const remove = async (id: number) => {
+    setError("");
+    try {
+      await api.deleteUser(id);
+      setConfirmDeleteId(null);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete user");
+    }
+  };
+
+  const minerUsers = [...users].sort((a, b) => Number(b.id === me?.id) - Number(a.id === me?.id));
   const resetTarget = users.find((u) => u.id === resetUserId);
+  const adminTarget = users.find((u) => u.id === adminChange?.id);
 
   return (
     <DashboardPage className="gap-4">
@@ -198,7 +251,7 @@ export function UsersPage() {
         <PageHeader
           eyebrow="Admin"
           title="Users"
-          description="Create and manage miner accounts."
+          description="Create and manage accounts and admin rights."
           actions={
             <Badge variant="neutral" size="md" className="tabular-nums">
               {minerUsers.length} account{minerUsers.length === 1 ? "" : "s"}
@@ -302,6 +355,68 @@ export function UsersPage() {
               </CardContent>
             </Card>
 
+            {adminChange && adminTarget && (
+              <Card className="border-primary/25">
+                <CardHeader className="pb-4">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    {adminChange.isAdmin ? (
+                      <ShieldCheck className="h-4 w-4 text-primary" />
+                    ) : (
+                      <ShieldOff className="h-4 w-4 text-primary" />
+                    )}
+                    {adminChange.isAdmin ? "Make admin" : "Remove admin"}
+                    <span className="font-normal text-muted-foreground">· {adminTarget.username}</span>
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    {canConfirmWithSso && canConfirmWithPassword
+                      ? "Confirm with your passkey or your password."
+                      : canConfirmWithSso
+                        ? "Confirm with your passkey."
+                        : "Confirm with your password."}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {canConfirmWithSso && (
+                    <Button
+                      className="w-full"
+                      variant={canConfirmWithPassword ? "outline" : "default"}
+                      loading={confirming && !confirmPassword}
+                      onClick={confirmWithSso}
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      {ssoLabel}
+                    </Button>
+                  )}
+                  {canConfirmWithPassword && (
+                    <form
+                      className="space-y-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void confirmWithPassword();
+                      }}
+                    >
+                      <div className="space-y-2">
+                        <Label htmlFor="admin-confirm-password">Your password</Label>
+                        <Input
+                          id="admin-confirm-password"
+                          type="password"
+                          autoComplete="current-password"
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                        />
+                      </div>
+                      <Button type="submit" className="w-full" loading={confirming && Boolean(confirmPassword)}>
+                        Confirm
+                      </Button>
+                    </form>
+                  )}
+                  <Button variant="ghost" className="w-full" onClick={() => setAdminChange(null)}>
+                    Cancel
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
+
             {resetUserId !== null && (
               <Card className="border-primary/25">
                 <CardHeader className="pb-4">
@@ -377,6 +492,12 @@ export function UsersPage() {
                     <div className="min-w-0 space-y-1.5">
                       <p className="truncate text-sm font-semibold tracking-tight">{u.username}</p>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {u.id === me?.id && <Badge variant="primary">You</Badge>}
+                        {u.role === "admin" ? (
+                          <Badge variant="warning">Standalone admin</Badge>
+                        ) : (
+                          u.isAdmin && <Badge variant="primary">Admin</Badge>
+                        )}
                         <Badge variant={u.setupComplete ? "success" : "warning"}>
                           {u.setupComplete ? "Setup complete" : `Setup step ${u.setupStep}`}
                         </Badge>
@@ -415,57 +536,73 @@ export function UsersPage() {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
-                    {ssoReady && !u.ssoLinked && (
-                      <Button variant="outline" size="sm" onClick={() => createInvite(u.id)}>
-                        <Link2 className="h-3.5 w-3.5" />
-                        {u.ssoInvitePending ? "New invite link" : "Invite link"}
-                      </Button>
-                    )}
-                    {u.ssoLinked && (
-                      <Button variant="outline" size="sm" onClick={() => unlinkSso(u.id)}>
-                        <Unlink className="h-3.5 w-3.5" />
-                        Unlink SSO
-                      </Button>
-                    )}
-                    {u.canRevealPassword && (
-                      <Button variant="outline" size="sm" onClick={() => reveal(u.id)}>
-                        Show password
-                      </Button>
-                    )}
-                    {passwordLogin && (
-                      <Button
+                  {u.id !== me?.id && (
+                    <div className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
+                      {u.role === "user" && (
+                        <Button
                         variant="outline"
                         size="sm"
                         onClick={() => {
-                          setResetUserId(u.id);
-                          setConfirmDeleteId(null);
+                          setAdminChange({ id: u.id, isAdmin: !u.isAdmin });
+                          setConfirmPassword("");
+                          setResetUserId(null);
                         }}
                       >
-                        {u.passwordMode === "sso" ? "Set password" : "Reset password"}
-                      </Button>
-                    )}
-                    {confirmDeleteId === u.id ? (
-                      <div className="flex gap-2">
-                        <Button variant="destructive" size="sm" onClick={() => remove(u.id)}>
-                          Confirm delete
+                          {u.isAdmin ? <ShieldOff className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                          {u.isAdmin ? "Remove admin" : "Make admin"}
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteId(null)}>
-                          Cancel
+                      )}
+                      {ssoReady && !u.ssoLinked && (
+                        <Button variant="outline" size="sm" onClick={() => createInvite(u.id)}>
+                          <Link2 className="h-3.5 w-3.5" />
+                          {u.ssoInvitePending ? "New invite link" : "Invite link"}
                         </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => setConfirmDeleteId(u.id)}
-                        aria-label={`Delete ${u.username}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </Button>
-                    )}
-                  </div>
+                      )}
+                      {u.ssoLinked && (
+                        <Button variant="outline" size="sm" onClick={() => unlinkSso(u.id)}>
+                          <Unlink className="h-3.5 w-3.5" />
+                          Unlink SSO
+                        </Button>
+                      )}
+                      {u.canRevealPassword && (
+                        <Button variant="outline" size="sm" onClick={() => reveal(u.id)}>
+                          Show password
+                        </Button>
+                      )}
+                      {passwordLogin && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setResetUserId(u.id);
+                            setConfirmDeleteId(null);
+                          }}
+                        >
+                          {u.passwordMode === "sso" ? "Set password" : "Reset password"}
+                        </Button>
+                      )}
+                      {confirmDeleteId === u.id ? (
+                        <div className="flex gap-2">
+                          <Button variant="destructive" size="sm" onClick={() => remove(u.id)}>
+                            Confirm delete
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteId(null)}>
+                            Cancel
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => setConfirmDeleteId(u.id)}
+                          aria-label={`Delete ${u.username}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </Card>
             ))}

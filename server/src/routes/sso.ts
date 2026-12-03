@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "crypto";
 import { eq } from "drizzle-orm";
 import { db, persistDb, runRaw, updateSiteConfig } from "../db/index.js";
 import { users, type SiteConfig, type User } from "../db/schema.js";
-import { getSessionUser, requireAdmin, requireAuth } from "../auth/middleware.js";
+import { getSessionUser, requireAdmin, requireAuth, unlockAdmin } from "../auth/middleware.js";
 import {
   callbackUrl,
   clearDiscoveryCache,
@@ -19,7 +19,7 @@ import {
   type OidcIdentity,
 } from "../auth/oidc.js";
 import { encrypt } from "../utils/crypto.js";
-import { normalizeUser, normalizeUsername } from "../utils/user.js";
+import { hasAdminRights, normalizeUser, normalizeUsername } from "../utils/user.js";
 import { minerManager } from "../miner/manager.js";
 
 const router = Router();
@@ -82,7 +82,13 @@ async function beginFlow(
   req: Request,
   res: Response,
   mode: OidcFlowMode,
-  options: { returnTo: string; userId?: number; inviteToken?: string; errorPath: string }
+  options: {
+    returnTo: string;
+    userId?: number;
+    inviteToken?: string;
+    purpose?: "unlock" | "confirm";
+    errorPath: string;
+  }
 ) {
   const config = getSsoConfig();
   if (!ssoReady(config)) {
@@ -114,10 +120,32 @@ router.get("/oidc/link", (req, res) => {
     redirectWithError(res, "/login", "session");
     return;
   }
+  const returnTo = req.query.returnTo ? safeReturnTo(req.query.returnTo) : "/dashboard/settings";
   void beginFlow(req, res, "link", {
-    returnTo: "/dashboard/settings",
+    returnTo,
     userId: user.id,
-    errorPath: "/dashboard/settings",
+    errorPath: returnTo,
+  });
+});
+
+/** Open the admin menu: the provider has to ask for the sign-in again. */
+router.get("/oidc/admin", (req, res) => {
+  const user = getSessionUser(req);
+  if (!user) {
+    redirectWithError(res, "/login", "session");
+    return;
+  }
+  if (!hasAdminRights(user) || !user.oidcSubject) {
+    redirectWithError(res, "/admin", "admin_denied");
+    return;
+  }
+  const purpose = req.query.purpose === "confirm" ? "confirm" : "unlock";
+  const returnTo = safeReturnTo(req.query.returnTo ?? "/admin");
+  void beginFlow(req, res, "admin", {
+    returnTo,
+    userId: user.id,
+    purpose,
+    errorPath: purpose === "confirm" ? returnTo : "/admin",
   });
 });
 
@@ -138,7 +166,12 @@ router.get("/oidc/invite/:token", (req, res) => {
 router.get("/oidc/callback", async (req, res) => {
   const flow = req.session.oidcFlow;
   req.session.oidcFlow = undefined;
-  const errorPath = flow?.mode === "link" ? flow.returnTo : "/login";
+  const errorPath =
+    flow?.mode === "link" || (flow?.mode === "admin" && flow.purpose === "confirm")
+      ? flow.returnTo
+      : flow?.mode === "admin"
+        ? "/admin"
+        : "/login";
 
   if (!flow || typeof req.query.state !== "string" || req.query.state !== flow.state) {
     redirectWithError(res, "/login", "state");
@@ -174,6 +207,27 @@ router.get("/oidc/callback", async (req, res) => {
 
   const linked = findUserBySubject(identity.subject);
   let user: User | undefined;
+
+  if (flow.mode === "admin") {
+    const current = getSessionUser(req);
+    if (!current || current.id !== flow.userId) {
+      redirectWithError(res, "/login", "session");
+      return;
+    }
+    if (!linked || linked.id !== current.id || !hasAdminRights(current)) {
+      redirectWithError(res, errorPath, "admin_denied");
+      return;
+    }
+    // The sign-in must have happened after the button was pressed.
+    if (identity.authTime === null || identity.authTime * 1000 < flow.createdAt - 30_000) {
+      redirectWithError(res, errorPath, "reauth_missing");
+      return;
+    }
+    unlockAdmin(req);
+    if (flow.purpose === "confirm") req.session.adminConfirmedAt = Date.now();
+    req.session.save(() => res.redirect(303, flow.returnTo));
+    return;
+  }
 
   if (flow.mode === "link") {
     const current = getSessionUser(req);
@@ -259,8 +313,12 @@ router.post("/oidc/unlink", requireAuth, (req, res) => {
 
 router.post("/users/:id/sso/unlink", requireAdmin, (req, res) => {
   const target = findUserById(Number(req.params.id));
-  if (!target || target.role !== "user") {
+  if (!target) {
     res.status(404).json({ error: "User not found" });
+    return;
+  }
+  if (target.id === req.session.userId) {
+    res.status(400).json({ error: "Unlink your own account in your settings." });
     return;
   }
   runRaw(`UPDATE users SET oidc_subject = NULL, oidc_email = NULL, oidc_linked_at = NULL WHERE id = ?`, [target.id]);
@@ -319,19 +377,22 @@ router.get("/settings/sso", requireAdmin, (_req, res) => {
   res.json({ ...settingsView(), linkedUsers, totalUsers });
 });
 
-router.put("/settings/sso", requireAdmin, async (req, res) => {
-  const admin = getSessionUser(req)!;
-  const body = req.body as {
-    enabled?: boolean;
-    issuer?: string;
-    clientId?: string;
-    clientSecret?: string;
-    buttonLabel?: string;
-    publicUrl?: string;
-    autoCreate?: boolean;
-    passwordLogin?: boolean;
-  };
+export interface SsoSettingsInput {
+  enabled?: boolean;
+  issuer?: string;
+  clientId?: string;
+  clientSecret?: string;
+  buttonLabel?: string;
+  publicUrl?: string;
+  autoCreate?: boolean;
+  passwordLogin?: boolean;
+}
 
+/**
+ * Validate and store SSO settings. `admin` is the account that must stay able
+ * to sign in when password login is turned off (null during first-run setup).
+ */
+export async function saveSsoSettings(body: SsoSettingsInput, admin: User | null): Promise<string | null> {
   const current = getSsoConfig();
   const next = {
     enabled: body.enabled ?? current.enabled,
@@ -347,38 +408,25 @@ router.put("/settings/sso", requireAdmin, async (req, res) => {
     ["Issuer URL", next.issuer],
     ["Public URL", next.publicUrl],
   ] as const) {
-    if (value && !/^https?:\/\/[^\s/]+/i.test(value)) {
-      res.status(400).json({ error: `${label} must start with https://` });
-      return;
-    }
+    if (value && !/^https?:\/\/[^\s/]+/i.test(value)) return `${label} must start with https://`;
   }
 
   if (next.enabled) {
     if (!next.issuer || !next.clientId || !next.publicUrl) {
-      res.status(400).json({ error: "Issuer URL, client ID and public URL are required." });
-      return;
+      return "Issuer URL, client ID and public URL are required.";
     }
     if (next.issuer !== current.issuer) clearDiscoveryCache();
     try {
       await discover(next.issuer);
     } catch (err) {
-      res.status(400).json({
-        error: `Could not reach the provider: ${err instanceof Error ? err.message : "unknown error"}`,
-      });
-      return;
+      return `Could not reach the provider: ${err instanceof Error ? err.message : "unknown error"}`;
     }
   }
 
   if (!next.passwordLogin) {
-    if (!next.enabled) {
-      res.status(400).json({ error: "Turn on single sign-on before you turn off password login." });
-      return;
-    }
-    if (!admin.oidcSubject) {
-      res.status(400).json({
-        error: "Link your own account first (Settings, Single sign-on), so you can still sign in.",
-      });
-      return;
+    if (!next.enabled) return "Turn on single sign-on before you turn off password login.";
+    if (admin && !admin.oidcSubject) {
+      return "Link your own account first (Settings, Single sign-on), so you can still sign in.";
     }
   }
 
@@ -395,6 +443,15 @@ router.put("/settings/sso", requireAdmin, async (req, res) => {
     update.oidcClientSecretEnc = body.clientSecret.trim() ? encrypt(body.clientSecret.trim()) : null;
   }
   updateSiteConfig(update);
+  return null;
+}
+
+router.put("/settings/sso", requireAdmin, async (req, res) => {
+  const error = await saveSsoSettings(req.body as SsoSettingsInput, getSessionUser(req)!);
+  if (error) {
+    res.status(400).json({ error });
+    return;
+  }
   res.json({ ok: true, settings: settingsView() });
 });
 

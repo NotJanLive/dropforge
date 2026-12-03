@@ -6,13 +6,11 @@ import {
   Gift,
   Gauge,
   Github,
-  LayoutDashboard,
   ListChecks,
   LogOut,
   Package,
-  Radio,
   Settings2,
-  Users as UsersIcon,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -30,13 +28,17 @@ interface NavItem {
   icon: LucideIcon;
 }
 
-const adminNavItems: NavItem[] = [
-  { to: "/dashboard", label: "Overview", icon: LayoutDashboard },
-  { to: "/dashboard/campaigns", label: "Campaigns", icon: ListChecks },
-  { to: "/dashboard/channels", label: "Channels", icon: Radio },
-  { to: "/dashboard/users", label: "Users", icon: UsersIcon },
+const adminNavItem: NavItem = { to: "/admin", label: "Admin", icon: ShieldCheck };
+
+/** Old standalone admin accounts have no miner, only the admin menu. */
+const standaloneAdminNavItems: NavItem[] = [
+  adminNavItem,
   { to: "/dashboard/settings", label: "Settings", icon: Settings2 },
 ];
+
+function isActive(item: NavItem, pathname: string) {
+  return item.to === "/admin" ? pathname === "/admin" || pathname.startsWith("/admin/") : pathname === item.to;
+}
 
 const userNavItems: NavItem[] = [
   { to: "/dashboard", label: "Miner", icon: Gauge },
@@ -149,7 +151,7 @@ function DesktopSidebar({
           Navigate
         </p>
         {navItems.map((item) => (
-          <SidebarLink key={item.to} item={item} active={pathname === item.to} />
+          <SidebarLink key={item.to} item={item} active={isActive(item, pathname)} />
         ))}
 
         {isUser && (
@@ -227,7 +229,7 @@ function MobileTabBar({
     <nav className="safe-bottom sticky bottom-0 z-30 shrink-0 border-t border-white/[0.06] bg-background/85 backdrop-blur-xl lg:hidden">
       <div className="mx-auto flex max-w-md items-stretch justify-around px-1 py-1.5">
         {navItems.map((item) => {
-          const active = pathname === item.to;
+          const active = isActive(item, pathname);
           const Icon = item.icon;
           return (
             <Link
@@ -358,9 +360,13 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const [accountOpen, setAccountOpen] = useState(false);
 
   const isUser = user?.role === "user";
-  const navItems = isUser ? userNavItems : adminNavItems;
+  const navItems = isUser
+    ? user?.isAdmin
+      ? [...userNavItems, adminNavItem]
+      : userNavItems
+    : standaloneAdminNavItems;
   const username = user?.username ?? "";
-  const role = user?.role ?? "";
+  const role = user?.isAdmin ? "admin" : "user";
 
 
   useEffect(() => {
@@ -378,7 +384,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   }, [accountOpen]);
 
   const pageTitle = useMemo(() => {
-    const match = navItems.find((item) => item.to === pathname);
+    const match = navItems.find((item) => isActive(item, pathname));
     return match?.label ?? extraTitles[pathname] ?? "Dashboard";
   }, [navItems, pathname]);
 

@@ -140,6 +140,7 @@ function migrateDb() {
   addColumn(`ALTER TABLE site_config ADD COLUMN oidc_public_url TEXT`);
   addColumn(`ALTER TABLE site_config ADD COLUMN oidc_auto_create INTEGER NOT NULL DEFAULT 0`);
   addColumn(`ALTER TABLE site_config ADD COLUMN password_login_enabled INTEGER NOT NULL DEFAULT 1`);
+  addColumn(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`);
   addColumn(`ALTER TABLE users ADD COLUMN oidc_subject TEXT`);
   addColumn(`ALTER TABLE users ADD COLUMN oidc_email TEXT`);
   addColumn(`ALTER TABLE users ADD COLUMN oidc_linked_at TEXT`);

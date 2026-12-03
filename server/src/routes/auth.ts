@@ -3,13 +3,24 @@ import bcrypt from "bcryptjs";
 import { eq } from "drizzle-orm";
 import { db, getSiteConfig, updateSiteConfig, persistDb, runRaw } from "../db/index.js";
 import { users, type User } from "../db/schema.js";
-import { getSessionUser, requireAdmin, requireAuth, requireUser } from "../auth/middleware.js";
+import {
+  adminUnlocked,
+  getSessionUser,
+  requireAdmin,
+  requireAdminAccount,
+  requireAuth,
+  requireUser,
+  unlockAdmin,
+  ADMIN_CONFIRM_MS,
+  ADMIN_UNLOCK_MS,
+} from "../auth/middleware.js";
 import { randomBytes } from "crypto";
 import { minerManager } from "../miner/manager.js";
 import { encrypt, decrypt } from "../utils/crypto.js";
 import { passwordLoginAllowed, ssoReady } from "../auth/oidc.js";
-import { createInvite, NO_PASSWORD_HASH, publicAuthOptions } from "./sso.js";
+import { createInvite, NO_PASSWORD_HASH, publicAuthOptions, saveSsoSettings, type SsoSettingsInput } from "./sso.js";
 import {
+  hasAdminRights,
   normalizeUser,
   normalizeUsername,
   toSqliteBool,
@@ -44,6 +55,7 @@ function mapUserForAdmin(u: User) {
     createdAt: user.createdAt,
     canRevealPassword: Boolean(user.pendingPasswordEnc),
     passwordMode: user.passwordMode,
+    isAdmin: hasAdminRights(user),
     ssoLinked: Boolean(user.oidcSubject),
     ssoEmail: user.oidcEmail,
     ssoInvitePending: Boolean(
@@ -62,9 +74,18 @@ function publicUser(user: User) {
     setupComplete: normalized.setupComplete,
     setupStep: normalized.setupStep,
     passwordMode: normalized.passwordMode,
+    isAdmin: hasAdminRights(normalized),
     ssoLinked: Boolean(normalized.oidcSubject),
     ssoEmail: normalized.oidcEmail,
   };
+}
+
+function countOtherAdmins(excludeId: number): number {
+  return db
+    .select()
+    .from(users)
+    .all()
+    .filter((u) => u.id !== excludeId && hasAdminRights(normalizeUser(u))).length;
 }
 
 function generateTempPassword() {
@@ -80,42 +101,63 @@ router.get("/status", (req, res) => {
   res.json({
     initialized: config?.initialized ?? false,
     adminSetupComplete: config?.adminSetupComplete ?? false,
-    user: user ? publicUser(user) : null,
+    user: user ? { ...publicUser(user), adminUnlocked: adminUnlocked(req, user) } : null,
     auth: publicAuthOptions(),
   });
 });
 
+/**
+ * First run: create the first account. It is a normal miner account with
+ * admin rights. Sign-in can be a password, single sign-on, or both.
+ */
 router.post("/setup/admin", async (req, res) => {
   const config = getSiteConfig();
   if (config?.initialized) {
     res.status(400).json({ error: "Already initialized" });
     return;
   }
-  const { username, password, priorityMode } = req.body as {
+  const { username, password, priorityMode, sso } = req.body as {
     username?: string;
     password?: string;
     priorityMode?: string;
+    sso?: SsoSettingsInput | null;
   };
-  if (!username || !password || password.length < 8) {
-    res.status(400).json({ error: "Username and password (min 8 chars) required" });
+  const normalizedUsername = normalizeUsername(username ?? "");
+  if (!normalizedUsername) {
+    res.status(400).json({ error: "Username required" });
     return;
   }
-  const normalizedUsername = normalizeUsername(username);
-  const hash = await bcrypt.hash(password, 12);
+  if (!password && !sso) {
+    res.status(400).json({ error: "Choose at least one sign-in method" });
+    return;
+  }
+  if (password && password.length < 8) {
+    res.status(400).json({ error: "Password must be at least 8 characters" });
+    return;
+  }
+  if (sso) {
+    const error = await saveSsoSettings({ ...sso, enabled: true, passwordLogin: Boolean(password) }, null);
+    if (error) {
+      res.status(400).json({ error });
+      return;
+    }
+  }
+  const hash = password ? await bcrypt.hash(password, 12) : NO_PASSWORD_HASH;
   const now = new Date().toISOString();
   runRaw(
-    `INSERT INTO users (username, password_hash, role, must_change_password, setup_complete, setup_step, password_mode, created_at)
-     VALUES (?, ?, 'admin', 0, 0, 0, 'permanent', ?)`,
-    [normalizedUsername, hash, now]
+    `INSERT INTO users (username, password_hash, role, is_admin, must_change_password, setup_complete, setup_step, password_mode, created_at)
+     VALUES (?, ?, 'user', 1, 0, 0, 0, ?, ?)`,
+    [normalizedUsername, hash, password ? "permanent" : "sso", now]
   );
   const admin = findUserByUsername(normalizedUsername)!;
   updateSiteConfig({
     initialized: true,
+    adminSetupComplete: true,
     priorityMode: priorityMode ?? "PRIORITY_ONLY",
   });
   req.session.userId = admin.id;
   persistDb();
-  res.json({ ok: true, userId: admin.id });
+  res.json({ ok: true, userId: admin.id, linkSso: Boolean(sso) });
 });
 
 router.post("/login", async (req, res) => {
@@ -134,6 +176,7 @@ router.post("/login", async (req, res) => {
     return;
   }
   req.session.userId = user.id;
+  req.session.adminUntil = undefined;
   if (user.role === "user" && user.setupComplete) {
     void minerManager.ensureRunning(user.id).catch(() => undefined);
   }
@@ -177,7 +220,7 @@ router.post("/password", requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
-router.post("/setup/admin/complete-step", requireAdmin, (req, res) => {
+router.post("/setup/admin/complete-step", requireAdminAccount, (req, res) => {
   const user = getSessionUser(req)!;
   const { step } = req.body as { step?: number };
   const nextStep = step ?? user.setupStep + 1;
@@ -185,7 +228,7 @@ router.post("/setup/admin/complete-step", requireAdmin, (req, res) => {
   res.json({ ok: true, setupStep: nextStep });
 });
 
-router.post("/setup/admin/finish", requireAdmin, (req, res) => {
+router.post("/setup/admin/finish", requireAdminAccount, (req, res) => {
   const user = getSessionUser(req)!;
   db.update(users).set({ setupComplete: true }).where(eq(users.id, user.id)).run();
   updateSiteConfig({ adminSetupComplete: true });
@@ -212,10 +255,75 @@ router.get("/users", requireAdmin, (_req, res) => {
   const list = db
     .select()
     .from(users)
-    .where(eq(users.role, "user"))
     .all()
     .map((u) => mapUserForAdmin(u));
   res.json({ users: list });
+});
+
+/** Unlock the admin menu with the password (when password login is allowed). */
+router.post("/admin/unlock", requireAuth, async (req, res) => {
+  const user = getSessionUser(req);
+  if (!user || !hasAdminRights(user)) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+  if (!passwordLoginAllowed() || user.passwordMode === "sso") {
+    res.status(400).json({ error: "Use single sign-on to open the admin menu." });
+    return;
+  }
+  const { password } = req.body as { password?: string };
+  if (!password || !(await bcrypt.compare(password, user.passwordHash))) {
+    res.status(401).json({ error: "Wrong password" });
+    return;
+  }
+  unlockAdmin(req);
+  res.json({ ok: true, unlockedForMs: ADMIN_UNLOCK_MS });
+});
+
+router.post("/admin/lock", requireAuth, (req, res) => {
+  req.session.adminUntil = undefined;
+  res.json({ ok: true });
+});
+
+/**
+ * Grant or remove admin rights. Needs its own confirmation: the password in
+ * the request, or a fresh SSO sign-in (passkey) made just for this change.
+ */
+router.post("/users/:id/admin", requireAdmin, async (req, res) => {
+  const me = getSessionUser(req)!;
+  const target = findUserById(Number(req.params.id));
+  const { isAdmin, password } = req.body as { isAdmin?: boolean; password?: string };
+  if (password) {
+    if (!passwordLoginAllowed() || me.passwordMode === "sso" || !(await bcrypt.compare(password, me.passwordHash))) {
+      res.status(401).json({ error: "Wrong password", code: "confirm_failed" });
+      return;
+    }
+  } else {
+    const confirmedAt = req.session.adminConfirmedAt;
+    if (!confirmedAt || Date.now() - confirmedAt > ADMIN_CONFIRM_MS) {
+      res.status(403).json({ error: "Confirm this change first.", code: "confirm_required" });
+      return;
+    }
+  }
+  req.session.adminConfirmedAt = undefined;
+  if (!target) {
+    res.status(404).json({ error: "User not found" });
+    return;
+  }
+  if (target.id === req.session.userId) {
+    res.status(400).json({ error: "You cannot change your own admin rights." });
+    return;
+  }
+  if (target.role === "admin") {
+    res.status(400).json({ error: "This is a standalone admin account. Delete it instead." });
+    return;
+  }
+  if (!isAdmin && countOtherAdmins(target.id) === 0) {
+    res.status(400).json({ error: "At least one admin must remain." });
+    return;
+  }
+  runRaw(`UPDATE users SET is_admin = ? WHERE id = ?`, [toSqliteBool(Boolean(isAdmin)), target.id]);
+  res.json({ ok: true });
 });
 
 router.get("/admin/miners", requireAdmin, (_req, res) => {
@@ -403,7 +511,7 @@ router.post("/users", requireAdmin, async (req, res) => {
 router.get("/users/:id/password", requireAdmin, (req, res) => {
   const id = Number(req.params.id);
   const user = findUserById(id);
-  if (!user || user.role !== "user") {
+  if (!user) {
     res.status(404).json({ error: "User not found" });
     return;
   }
@@ -425,8 +533,12 @@ router.post("/users/:id/reset-password", requireAdmin, async (req, res) => {
     password?: string;
   };
   const user = findUserById(id);
-  if (!user || user.role !== "user") {
+  if (!user) {
     res.status(404).json({ error: "User not found" });
+    return;
+  }
+  if (user.id === req.session.userId) {
+    res.status(400).json({ error: "Change your own password in your settings." });
     return;
   }
 
@@ -469,13 +581,22 @@ router.post("/users/:id/reset-password", requireAdmin, async (req, res) => {
   });
 });
 
-router.delete("/users/:id", requireAdmin, (req, res) => {
+router.delete("/users/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const user = db.select().from(users).where(eq(users.id, id)).get();
-  if (!user || user.role !== "user") {
-    res.status(400).json({ error: "Cannot delete this user" });
+  const user = findUserById(id);
+  if (!user) {
+    res.status(404).json({ error: "User not found" });
     return;
   }
+  if (user.id === req.session.userId) {
+    res.status(400).json({ error: "You cannot delete your own account." });
+    return;
+  }
+  if (hasAdminRights(user) && countOtherAdmins(user.id) === 0) {
+    res.status(400).json({ error: "At least one admin must remain." });
+    return;
+  }
+  if (user.role === "user") await minerManager.stop(user.id).catch(() => undefined);
   db.delete(users).where(eq(users.id, id)).run();
   persistDb();
   res.json({ ok: true });

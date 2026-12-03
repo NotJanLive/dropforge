@@ -34,9 +34,11 @@ export interface OidcIdentity {
   email: string | null;
   username: string | null;
   name: string | null;
+  /** When the user last actually signed in at the provider (seconds), if sent. */
+  authTime: number | null;
 }
 
-export type OidcFlowMode = "login" | "link" | "invite";
+export type OidcFlowMode = "login" | "link" | "invite" | "admin";
 
 export interface OidcFlowState {
   state: string;
@@ -46,6 +48,8 @@ export interface OidcFlowState {
   returnTo: string;
   userId?: number;
   inviteToken?: string;
+  /** Admin flow: open the menu, or confirm one admin-rights change. */
+  purpose?: "unlock" | "confirm";
   createdAt: number;
 }
 
@@ -132,7 +136,13 @@ export function safeReturnTo(value: unknown): string {
 
 export async function startFlow(
   config: SsoConfig,
-  options: { mode: OidcFlowMode; returnTo: string; userId?: number; inviteToken?: string }
+  options: {
+    mode: OidcFlowMode;
+    returnTo: string;
+    userId?: number;
+    inviteToken?: string;
+    purpose?: "unlock" | "confirm";
+  }
 ): Promise<{ url: string; flow: OidcFlowState }> {
   const doc = await discover(config.issuer);
   const flow: OidcFlowState = {
@@ -143,6 +153,7 @@ export async function startFlow(
     returnTo: safeReturnTo(options.returnTo),
     userId: options.userId,
     inviteToken: options.inviteToken,
+    purpose: options.purpose,
     createdAt: Date.now(),
   };
   const challenge = b64url(createHash("sha256").update(flow.verifier).digest());
@@ -155,6 +166,11 @@ export async function startFlow(
   url.searchParams.set("nonce", flow.nonce);
   url.searchParams.set("code_challenge", challenge);
   url.searchParams.set("code_challenge_method", "S256");
+  if (options.mode === "admin") {
+    // Admin menu: the provider must ask for the sign-in again.
+    url.searchParams.set("prompt", "login");
+    url.searchParams.set("max_age", "0");
+  }
   return { url: url.toString(), flow };
 }
 
@@ -229,5 +245,6 @@ export async function finishFlow(config: SsoConfig, flow: OidcFlowState, code: s
     email: pick("email"),
     username: pick("preferred_username"),
     name: pick("name"),
+    authTime: typeof claims.auth_time === "number" ? claims.auth_time : null,
   };
 }

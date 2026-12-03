@@ -17,7 +17,13 @@ export function normalizeUser(user: User): User {
     ...user,
     mustChangePassword: fromSqliteBool(user.mustChangePassword),
     setupComplete: fromSqliteBool(user.setupComplete),
+    isAdmin: fromSqliteBool(user.isAdmin),
   };
+}
+
+/** Admin rights: the old standalone admin account, or a miner account with the admin flag. */
+export function hasAdminRights(user: Pick<User, "role" | "isAdmin">): boolean {
+  return user.role === "admin" || fromSqliteBool(user.isAdmin);
 }
 
 export function usersMatch(a: string, b: string): boolean {

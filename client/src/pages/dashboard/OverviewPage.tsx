@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import {
   Activity,
   Award,
@@ -42,7 +42,6 @@ import { TwitchImage } from "@/components/TwitchImage";
 import { resolveGameImageUrl } from "@/lib/gameImage";
 import { cn } from "@/lib/utils";
 import { DashboardPage, DashboardScrollArea } from "@/components/DashboardPage";
-import { AdminMinersOverview } from "@/components/AdminMinersOverview";
 import { PageHeader } from "@/components/PageHeader";
 import { StatTile } from "@/components/StatTile";
 import { EmptyState } from "@/components/EmptyState";
@@ -120,11 +119,7 @@ export function OverviewPage() {
   };
 
   if (user?.role === "admin") {
-    return (
-      <DashboardPage className="gap-4">
-        <AdminMinersOverview />
-      </DashboardPage>
-    );
+    return <Navigate to="/admin" replace />;
   }
 
   const channels = [...(live?.channels ?? [])].sort((a, b) => {

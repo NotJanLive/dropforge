@@ -13,6 +13,9 @@ import { TwitchLinkPage } from "@/pages/dashboard/TwitchLinkPage";
 import { InventoryPage } from "@/pages/dashboard/InventoryPage";
 import { UsersPage } from "@/pages/dashboard/UsersPage";
 import { RewardsPage } from "@/pages/dashboard/RewardsPage";
+import { AdminArea } from "@/components/AdminArea";
+import { AdminMinersPage } from "@/pages/admin/AdminMinersPage";
+import { AdminSettingsPage } from "@/pages/admin/AdminSettingsPage";
 
 function CampaignsRedirect() {
   return <CampaignsPage />;
@@ -158,11 +161,34 @@ export default function App() {
           </ProtectedDashboard>
         }
       />
+      <Route path="/dashboard/users" element={<Navigate to="/admin/users" replace />} />
       <Route
-        path="/dashboard/users"
+        path="/admin"
         element={
           <ProtectedDashboard>
-            <UsersPage />
+            <AdminArea>
+              <AdminMinersPage />
+            </AdminArea>
+          </ProtectedDashboard>
+        }
+      />
+      <Route
+        path="/admin/users"
+        element={
+          <ProtectedDashboard>
+            <AdminArea>
+              <UsersPage />
+            </AdminArea>
+          </ProtectedDashboard>
+        }
+      />
+      <Route
+        path="/admin/settings"
+        element={
+          <ProtectedDashboard>
+            <AdminArea>
+              <AdminSettingsPage />
+            </AdminArea>
           </ProtectedDashboard>
         }
       />
