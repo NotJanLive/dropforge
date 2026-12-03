@@ -26,6 +26,8 @@ async function main() {
 
   const app = express();
   const server = createServer(app);
+  // Behind Pangolin/Traefik: trust the first proxy for X-Forwarded-Proto.
+  app.set("trust proxy", 1);
 
   app.use(cors({ origin: true, credentials: true }));
   app.use(express.json());
@@ -39,6 +41,8 @@ async function main() {
       cookie: {
         httpOnly: true,
         sameSite: "lax",
+        // Secure over HTTPS (the public domain), still usable on plain local HTTP.
+        secure: "auto",
         maxAge: 7 * 24 * 60 * 60 * 1000,
       },
     })
